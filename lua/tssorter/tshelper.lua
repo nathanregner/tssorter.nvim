@@ -3,6 +3,49 @@ local logger = require('tssorter.logger')
 local M = {}
 
 ---@alias NodeRange {s_line: number, s_col: number, e_row: number, e_col: number}
+---@alias Range6 integer[] {start_row, start_col, start_byte, end_row, end_col, end_byte}
+
+---@param range Range6
+---@return integer
+M.range_size = function(range)
+  return range[6] - range[3]
+end
+
+---@param row integer 0-indexed
+---@param col integer 0-indexed
+---@param range Range6
+---@return boolean
+M.pos_in_range = function(row, col, range)
+  local sr, sc, _, er, ec, _ = unpack(range)
+  local after_start = row > sr or (row == sr and col >= sc)
+  local before_end = row < er or (row == er and col < ec)
+  return after_start and before_end
+end
+
+---@param matches table[] Each match must have a `range` field (Range6)
+---@param row integer 0-indexed
+---@param col integer 0-indexed
+---@return table?
+M.find_smallest_match = function(matches, row, col)
+  local smallest = nil
+  local smallest_size = math.huge
+
+  for _, match in ipairs(matches) do
+    if M.pos_in_range(row, col, match.range) then
+      local size = M.range_size(match.range)
+      if size < smallest_size then
+        smallest = match
+        smallest_size = size
+      elseif size == smallest_size and smallest then
+        if match.range[3] < smallest.range[3] then
+          smallest = match
+        end
+      end
+    end
+  end
+
+  return smallest
+end
 
 local function find_top_line(lines, curr_range)
   local curr_top_line = curr_range[1]

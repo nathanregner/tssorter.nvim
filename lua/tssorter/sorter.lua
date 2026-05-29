@@ -1,6 +1,7 @@
 local tshelper = require('tssorter.tshelper')
 local logger = require('tssorter.logger')
 local config = require('tssorter.config')
+local query_module = require('tssorter.query')
 
 local M = {}
 
@@ -97,7 +98,6 @@ local function get_position_marks(positions)
     :totable()
 end
 
--- TODO: move to tsutils helper
 local function place_sorted_lines_in_pos(sorted_lines, positions)
   local bufnr = vim.api.nvim_get_current_buf()
   local marks = get_position_marks(positions)
@@ -121,6 +121,37 @@ local function place_sorted_lines_in_pos(sorted_lines, positions)
   end
 
   -- TODO: clean up extmarks?
+end
+
+local function collect_siblings(inner_node, outer_node)
+  local target_type = inner_node:type()
+  local siblings = {}
+
+  for child in outer_node:iter_children() do
+    if child:type() == target_type then
+      table.insert(siblings, child)
+    end
+  end
+
+  return siblings
+end
+
+local function sort_from_query_match(match, opts)
+  local sortable_nodes = collect_siblings(match.inner, match.outer)
+
+  if #sortable_nodes == 0 then
+    logger.warn('No sortable nodes found in query match')
+    return
+  end
+
+  local sort_opts = vim.tbl_extend('keep', opts, {})
+  if match.ordinal then
+    sort_opts.ordinal = match.ordinal:type()
+  end
+
+  local original_positions = tshelper.get_positions(sortable_nodes)
+  local sorted_lines = get_sorted_lines(sortable_nodes, sort_opts)
+  place_sorted_lines_in_pos(sorted_lines, original_positions)
 end
 
 ---@return Range
@@ -153,6 +184,19 @@ M.sort = function(opts)
 
   local bufnr = vim.api.nvim_get_current_buf()
   local filetype = vim.bo[bufnr].filetype
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local row, col = cursor[1] - 1, cursor[2]
+
+  local candidates = {}
+
+  local query_matches = query_module.find_matches_at_pos(bufnr, row, col)
+  for _, match in ipairs(query_matches) do
+    table.insert(candidates, {
+      source = 'query',
+      match = match,
+      range = match.range,
+    })
+  end
 
   local sortables
   if opts.sortable then
@@ -161,40 +205,56 @@ M.sort = function(opts)
     sortables = config.get_sortables_by_filetype(filetype)
   end
 
-  if not sortables then
-    logger.warn('No sortables configured for current filetype!')
+  if sortables then
+    local range = opts.range
+    if range == 'paragraph' then
+      range = get_current_paragraph()
+    end
+    ---@cast range Range
+
+    local sortable_name, sortable_nodes = tshelper.find_sortables(sortables, range)
+
+    if sortable_name and sortable_nodes and not vim.tbl_isempty(sortable_nodes) then
+      local first_node = sortable_nodes[1]
+      local last_node = sortable_nodes[#sortable_nodes]
+      local sr, sc, sb = first_node:range(true)
+      local _, _, _, er, ec, eb = last_node:range(true)
+
+      table.insert(candidates, {
+        source = 'config',
+        name = sortable_name,
+        nodes = sortable_nodes,
+        config = sortables[sortable_name],
+        range = { sr, sc, sb, er, ec, eb },
+      })
+    end
+  end
+
+  if #candidates == 0 then
+    logger.warn('No sortable found at cursor')
     return
   end
 
-  logger.trace('Finding sortables', {
-    bufnr = bufnr,
-    filetype = filetype,
-    sortables = sortables,
+  local best = tshelper.find_smallest_match(candidates, row, col)
+
+  if not best then
+    logger.warn('No sortable found at cursor')
+    return
+  end
+
+  logger.trace('Selected sortable', {
+    source = best.source,
+    range_size = tshelper.range_size(best.range),
   })
 
-  local range = opts.range
-  if range == 'paragraph' then
-    range = get_current_paragraph()
+  if best.source == 'query' then
+    sort_from_query_match(best.match, opts)
+  else
+    local sort_opts = vim.tbl_deep_extend('keep', opts, best.config)
+    local original_positions = tshelper.get_positions(best.nodes)
+    local sorted_lines = get_sorted_lines(best.nodes, sort_opts)
+    place_sorted_lines_in_pos(sorted_lines, original_positions)
   end
-  ---@cast range Range
-
-  local sortable_name, sortable_nodes = tshelper.find_sortables(sortables, range)
-
-  logger.trace('Returned from find_sortables', { num_nodes = sortable_nodes and #sortable_nodes or 0 })
-
-  if not sortable_name or not sortable_nodes or vim.tbl_isempty(sortable_nodes) then
-    logger.warn('No sortable node under cursor')
-    return
-  end
-
-  -- merge any extra config from the sortable such as custom sorter, etc...
-  local sortable_config = sortables[sortable_name]
-  opts = vim.tbl_deep_extend('keep', opts, sortable_config)
-
-  local original_positions = tshelper.get_positions(sortable_nodes)
-  local sorted_lines = get_sorted_lines(sortable_nodes, opts)
-
-  place_sorted_lines_in_pos(sorted_lines, original_positions)
 end
 
 return M

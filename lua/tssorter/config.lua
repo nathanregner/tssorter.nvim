@@ -35,11 +35,6 @@ M.default_config = {
         node = 'attribute',
       },
     },
-    json = {
-      keys = {
-        node = 'pair',
-      },
-    },
     lua = {
       list = {
         node = 'field',
