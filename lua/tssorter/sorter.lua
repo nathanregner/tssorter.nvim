@@ -172,13 +172,11 @@ M.sort = function(opts)
     sortables = sortables,
   })
 
-  ---@type Range
-  local range
-  if opts.range == 'paragraph' then
+  local range = opts.range
+  if range == 'paragraph' then
     range = get_current_paragraph()
-  else
-    range = opts.range
   end
+  ---@cast range Range
 
   local sortable_name, sortable_nodes = tshelper.find_sortables(sortables, range)
 
